@@ -182,10 +182,11 @@ lvgl:
                     flex_align_cross: CENTER
                   widgets:
                     - label:
+                        align: RIGHT_MID
                         text: "Tensione:"
-                        text_font: montserrat_22
+                        text_font: montserrat_20
                         text_color: 0xFFFFFF
-                        width: 115
+                        # width: 115
                     - label:
                         id: line_volt_label
                         text_font: montserrat_22
@@ -206,7 +207,7 @@ lvgl:
                     - label:
                         align: RIGHT_MID
                         text: "Frequenza:"
-                        text_font: montserrat_22
+                        text_font: montserrat_20
                         text_color: 0xFFFFFF
                         # width: 115
                     - label:
