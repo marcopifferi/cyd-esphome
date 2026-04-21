@@ -1,0 +1,235 @@
+substitutions:
+  device_name: cyd
+  friendly_name: "CYD"
+
+esphome:
+  name: ${device_name}
+  friendly_name: ${friendly_name}
+  min_version: "2024.6.0"
+
+esp32:
+  board: esp32dev
+  framework:
+    type: arduino
+
+logger:
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "CYD Fallback"
+    password: !secret fallback_hotspot_password
+
+captive_portal:
+
+time:
+  - platform: homeassistant
+    id: ha_time
+
+# Two separate SPI buses: one for the TFT, one for the resistive touch controller.
+spi:
+  - id: tft
+    clk_pin: 14
+    mosi_pin: 13
+    miso_pin:
+      number: 12
+      ignore_strapping_warning: true
+  - id: touch
+    clk_pin: 25
+    mosi_pin: 32
+    miso_pin: 39
+
+# ILI9341 panel in native portrait (240x320), USB connector at the bottom.
+# auto_clear_enabled / update_interval are required for LVGL to own the framebuffer.
+# If the image comes out upside-down on the physical unit, flip BOTH mirror_x
+# and mirror_y here AND in the touchscreen transform below (keep them in sync).
+display:
+  - platform: mipi_spi
+    model: ILI9341
+    id: main_display
+    spi_id: tft
+    cs_pin:
+      number: 15
+      ignore_strapping_warning: true
+    dc_pin:
+      number: 2
+      ignore_strapping_warning: true
+    color_order: bgr
+    invert_colors: false
+    update_interval: never
+    auto_clear_enabled: false
+    dimensions:
+      width: 240
+      height: 320
+    transform:
+      swap_xy: false
+      mirror_x: true
+      mirror_y: false
+
+# XPT2046 resistive touch. Calibration values are the community consensus for
+# the 2.8" panel; if touch feels flipped, toggle mirror_x / mirror_y in transform
+# (do NOT alter the raw calibration numbers).
+touchscreen:
+  - platform: xpt2046
+    id: main_touchscreen
+    spi_id: touch
+    cs_pin: 33
+    interrupt_pin: 36
+    update_interval: 50ms
+    threshold: 400
+    calibration:
+      x_min: 280
+      x_max: 3860
+      y_min: 340
+      y_max: 3860
+    transform:
+      swap_xy: false
+      mirror_x: true
+      mirror_y: false
+
+# GPIO21 drives the backlight via PWM. RGB LED on 4/16/17 is active-LOW.
+output:
+  - id: backlight_pwm
+    platform: ledc
+    pin: 21
+  - id: out_red
+    platform: ledc
+    pin: 4
+    inverted: true
+  - id: out_green
+    platform: ledc
+    pin: 16
+    inverted: true
+  - id: out_blue
+    platform: ledc
+    pin: 17
+    inverted: true
+
+light:
+  - platform: monochromatic
+    id: backlight
+    name: "Backlight"
+    output: backlight_pwm
+    restore_mode: ALWAYS_ON
+    default_transition_length: 250ms
+  - platform: rgb
+    id: rgb_led
+    name: "RGB LED"
+    red: out_red
+    green: out_green
+    blue: out_blue
+    restore_mode: ALWAYS_OFF
+
+# Pull state from Home Assistant entities. Rename entity_ids to match your HA setup.
+sensor:
+  - platform: homeassistant
+    id: ha_voltage
+    entity_id: sensor.axpert_max_grid_voltage
+
+  - platform: homeassistant
+    id: ha_frequency
+    entity_id: sensor.axpert_max_grid_frequency
+
+binary_sensor:
+  - platform: homeassistant
+    id: ha_office_light_state
+    entity_id: light.office
+
+# LVGL dashboard: single page, flex column with Tensione (V) and Frequenza (Hz) readouts.
+lvgl:
+  displays:
+    - main_display
+  touchscreens:
+    - main_touchscreen
+  buffer_size: 25%
+  bg_color: 0x000000
+  text_color: 0xFFFFFF
+  pages:
+    - id: home_page
+      widgets:
+        - obj:
+            width: 100%
+            height: 100%
+            pad_all: 16
+            bg_opa: TRANSP
+            border_width: 0
+            layout:
+              type: FLEX
+              flex_flow: COLUMN
+              pad_row: 16
+              flex_align_main: CENTER
+              flex_align_cross: START
+            widgets:
+              - obj:
+                  width: 100%
+                  height: SIZE_CONTENT
+                  bg_opa: TRANSP
+                  border_width: 0
+                  pad_all: 0
+                  layout:
+                    type: FLEX
+                    flex_flow: ROW
+                    pad_column: 10
+                    flex_align_cross: CENTER
+                  widgets:
+                    - label:
+                        text: "Tensione:"
+                        text_font: montserrat_22
+                        text_color: 0xFFFFFF
+                        width: 115
+                    - label:
+                        id: line_volt_label
+                        text_font: montserrat_22
+                        text_color: 0xFFFFFF
+                        text: "--- V"
+              - obj:
+                  width: 100%
+                  height: SIZE_CONTENT
+                  bg_opa: TRANSP
+                  border_width: 0
+                  pad_all: 0
+                  layout:
+                    type: FLEX
+                    flex_flow: ROW
+                    pad_column: 10
+                    flex_align_cross: CENTER
+                  widgets:
+                    - label:
+                        align: RIGHT_MID
+                        text: "Frequenza:"
+                        text_font: montserrat_22
+                        text_color: 0xFFFFFF
+                        # width: 115
+                    - label:
+                        id: line_hertz_label
+                        text_font: montserrat_22
+                        text_color: 0xFFFFFF
+                        text: "-- Hz"
+
+# Refresh voltage + frequency labels every second from Home Assistant state.
+interval:
+  - interval: 1s
+    then:
+      - lvgl.label.update:
+          id: line_volt_label
+          text: !lambda |-
+            if (isnan(id(ha_voltage).state)) return std::string("-- V");
+            char buf[16];
+            snprintf(buf, sizeof(buf), "%.0f V", id(ha_voltage).state);
+            return std::string(buf);
+      - lvgl.label.update:
+          id: line_hertz_label
+          text: !lambda |-
+            if (isnan(id(ha_frequency).state)) return std::string("-- Hz");
+            char buf[16];
+            snprintf(buf, sizeof(buf), "%.0f Hz", id(ha_frequency).state);
+            return std::string(buf);
